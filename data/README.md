@@ -1,6 +1,6 @@
 # data/ 스크립트 설명
 
-LG Aimers 9기 야구 해커톤 - MLB Statcast 데이터 수집 및 전처리 파이프라인
+MLB Statcast 데이터 수집 및 전처리 파이프라인
 
 ---
 
