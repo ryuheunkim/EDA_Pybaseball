@@ -1,0 +1,18 @@
+# build_pitch_dataset.py 생성 디렉토리
+data/raw/
+data/raw_test/
+
+# build_pitch_dataset.py 생성 파일
+data/pitch_dataset.parquet
+data/pitch_dataset_test.parquet
+
+# CSV 변환 파일 (read_raw.py --csv)
+data/*.csv
+
+# pybaseball 캐시
+.pybaseball/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
