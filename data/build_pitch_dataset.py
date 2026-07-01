@@ -51,6 +51,7 @@ SEASON_DATES = {
     2022: ("2022-04-07", "2022-10-05"),
     2023: ("2023-03-30", "2023-10-01"),
     2024: ("2024-03-20", "2024-09-29"),
+    2025: ("2025-03-18", "2025-09-28"),  # 3/18-19 도쿄 개막전 포함
 }
 
 # Statcast에서 직접 제공되는 Trackman 컬럼 (Dataset 4)
@@ -112,11 +113,28 @@ PITCH_TYPES = [
 # Step 1: 데이터 수집
 # =============================================================================
 
-def pull_statcast_season(year: int, verbose: bool = True) -> pd.DataFrame:
-    """단일 시즌 Statcast 데이터 수집."""
-    start_dt, end_dt = SEASON_DATES[year]
-    print(f"  [{year}] {start_dt} → {end_dt} 수집 중...", flush=True)
-    df = statcast(start_dt=start_dt, end_dt=end_dt, verbose=verbose)
+def _month_sub_ranges(start_dt: str, end_dt: str, months: Optional[List[int]] = None):
+    """시즌 날짜 범위를 월 단위 (연, 월, sub_start, sub_end) 구간으로 쪼갠다.
+
+    months가 주어지면 해당 월만 (시즌 범위와 교집합으로) 반환한다.
+    """
+    start = pd.Timestamp(start_dt)
+    end = pd.Timestamp(end_dt)
+    ranges = []
+    cursor = start.replace(day=1)
+    while cursor <= end:
+        month_start = max(cursor, start)
+        month_end = min(cursor + pd.offsets.MonthEnd(0), end)
+        if months is None or cursor.month in months:
+            ranges.append((cursor.year, cursor.month, month_start.strftime("%Y-%m-%d"), month_end.strftime("%Y-%m-%d")))
+        cursor = cursor + pd.offsets.MonthBegin(1)
+    return ranges
+
+
+def pull_statcast_month(year: int, month: int, sub_start: str, sub_end: str, verbose: bool = True) -> pd.DataFrame:
+    """단일 시즌의 특정 월 구간 Statcast 데이터 수집."""
+    print(f"  [{year}-{month:02d}] {sub_start} → {sub_end} 수집 중...", flush=True)
+    df = statcast(start_dt=sub_start, end_dt=sub_end, verbose=verbose)
     if df is not None and not df.empty:
         df["game_year"] = year
     return df
@@ -125,21 +143,28 @@ def pull_statcast_season(year: int, verbose: bool = True) -> pd.DataFrame:
 def pull_raw_statcast(
     years: List[int],
     raw_cache_dir: str,
+    months: Optional[List[int]] = None,
 ) -> pd.DataFrame:
-    """여러 시즌 데이터 수집. 연도별 parquet 캐시로 중간 저장."""
+    """여러 시즌 데이터 수집. 연도(-월)별 parquet 캐시로 중간 저장.
+
+    months가 주어지면 해당 시즌 내 지정된 월만 수집하며, 월 단위로 캐시/재시도가
+    가능해 특정 월 수집 실패 시 그 달만 다시 받으면 된다.
+    """
     dfs = []
     for year in years:
-        parquet_path = Path(raw_cache_dir) / f"statcast_{year}.parquet"
-        if parquet_path.exists():
-            print(f"  [{year}] 캐시에서 로드: {parquet_path}")
-            df = pd.read_parquet(parquet_path)
-        else:
-            df = pull_statcast_season(year)
+        start_dt, end_dt = SEASON_DATES[year]
+        for y, m, sub_start, sub_end in _month_sub_ranges(start_dt, end_dt, months):
+            parquet_path = Path(raw_cache_dir) / f"statcast_{y}_{m:02d}.parquet"
+            if parquet_path.exists():
+                print(f"  [{y}-{m:02d}] 캐시에서 로드: {parquet_path}")
+                df = pd.read_parquet(parquet_path)
+            else:
+                df = pull_statcast_month(y, m, sub_start, sub_end)
+                if df is not None and not df.empty:
+                    df.to_parquet(parquet_path, index=False)
+                    print(f"  [{y}-{m:02d}] 저장 완료: {parquet_path} ({len(df):,}행)")
             if df is not None and not df.empty:
-                df.to_parquet(parquet_path, index=False)
-                print(f"  [{year}] 저장 완료: {parquet_path} ({len(df):,}행)")
-        if df is not None and not df.empty:
-            dfs.append(df)
+                dfs.append(df)
 
     combined = pd.concat(dfs, ignore_index=True)
     print(f"  전체 합산: {len(combined):,}행")
@@ -494,6 +519,7 @@ def build_dataset(
     raw_cache_dir: str = "./data/raw",
     output_path: str = "./data/pitch_dataset.parquet",
     recent_window: int = 300,
+    months: Optional[List[int]] = None,
 ) -> pd.DataFrame:
     """전체 데이터셋 생성 파이프라인."""
     os.makedirs(raw_cache_dir, exist_ok=True)
@@ -503,12 +529,14 @@ def build_dataset(
     print("=" * 60)
     print("LG Aimers 9 - Pitch Success Dataset Builder")
     print(f"대상 시즌: {years}")
+    if months:
+        print(f"대상 월: {months}")
     print(f"Recent window: {recent_window}구")
     print("=" * 60)
 
     # 1) 원시 데이터 수집
     print("\n[1/6] Statcast 데이터 수집...")
-    raw = pull_raw_statcast(years, raw_cache_dir=raw_cache_dir)
+    raw = pull_raw_statcast(years, raw_cache_dir=raw_cache_dir, months=months)
 
     # 2) 전처리
     print("\n[2/6] 전처리 (정렬, 필터링, 기본 변환)...")
@@ -609,6 +637,15 @@ def parse_args() -> argparse.Namespace:
         help="수집할 시즌 연도 (기본값: 2019~2024)",
     )
     parser.add_argument(
+        "--months",
+        nargs="+",
+        type=int,
+        choices=range(1, 13),
+        default=None,
+        metavar="MONTH",
+        help="수집할 월 (1~12, 기본값: 전체 월). 월 단위로 캐시/재시도되어 대용량 쿼리 실패 시 유용",
+    )
+    parser.add_argument(
         "--cache-dir",
         default="./data/raw",
         help="연도별 원시 parquet 캐시 저장 경로 (기본값: ./data/raw)",
@@ -646,11 +683,26 @@ if __name__ == "__main__":
         output = args.output
         cache_dir = args.cache_dir
 
+        default_years = list(range(2019, 2025))
+        if years != default_years:
+            sorted_years = sorted(years)
+            if sorted_years == list(range(sorted_years[0], sorted_years[-1] + 1)) and len(sorted_years) > 1:
+                year_suffix = f"{sorted_years[0]}_{sorted_years[-1]}"
+            else:
+                year_suffix = "_".join(str(y) for y in sorted_years)
+            output = output.replace(".parquet", f"_{year_suffix}.parquet")
+
+        if args.months:
+            sorted_months = sorted(args.months)
+            month_suffix = "-".join(f"{m:02d}" for m in sorted_months)
+            output = output.replace(".parquet", f"_m{month_suffix}.parquet")
+
     dataset = build_dataset(
         years=years,
         raw_cache_dir=cache_dir,
         output_path=output,
         recent_window=args.recent_window,
+        months=args.months,
     )
 
     print("\n=== 데이터셋 미리보기 ===")

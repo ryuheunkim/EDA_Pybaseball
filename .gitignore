@@ -8,6 +8,7 @@ data/pitch_dataset_test.parquet
 
 # CSV 변환 파일 (read_raw.py --csv)
 data/*.csv
+Add features/
 
 # pybaseball 캐시
 .pybaseball/
@@ -16,3 +17,4 @@ data/*.csv
 __pycache__/
 *.py[cod]
 .venv/
+.vscode/
